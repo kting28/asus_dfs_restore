@@ -82,8 +82,12 @@ This first release intentionally preserves the tested radio mappings and
 channel blocks. It is not a universal ASUS installer. The legacy dual mover
 also requires both MAC addresses to share their first four octets and the
 legacy SSIDs to share a prefix with distinct underscore-delimited suffixes.
-The Windows scanner uses configured SSIDs and supports simple ASCII network
-names. The native worker identifies radios by interface mapping and BSSID.
+The native worker identifies radios by interface mapping and BSSID. The
+Windows scanner uses the two configured radio SSIDs and supports simple ASCII
+network names. If you have no extra networks to monitor, leave
+`comparison_ssid`, `additional_ssid`, `additional_mlo_ssid`, and
+`production_ssid` as empty strings or omit them. The scanner skips those
+networks and continues to monitor the two configured radios.
 
 ## Native recovery (recommended)
 

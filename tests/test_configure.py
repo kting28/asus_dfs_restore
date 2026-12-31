@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from configure import render, values
+from configure import OPTIONAL_MONITOR_SSIDS, render, values
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn(b"admin@192.0.2.10", rendered["asus-dfs-restore.sh"])
         self.assertIn(b"02:00:00:00:00:10", rendered["asus-dfs-restore.sh"])
         self.assertIn(b"'00:11','00:10'", rendered["asus-dfs-legacy-dual.sh"])
-        self.assertIn(b'case "neighbor"', rendered["asus-dfs-wifi.ps1"])
+        self.assertIn(b'{ "test_5G-1", "test_5G-2" };', rendered["asus-dfs-wifi.ps1"])
 
     def test_reject_shell_injection(self):
         self.profile["router_host"] = "example; touch bad"
@@ -32,11 +32,21 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             values(self.profile)
 
-    def test_comparison_ssid_fixture_length(self):
+    def test_optional_monitor_ssids_can_be_omitted(self):
+        for key in OPTIONAL_MONITOR_SSIDS:
+            del self.profile[key]
+        rendered = render(self.profile)["asus-dfs-wifi.ps1"]
+        self.assertIn(b'{ "test_5G-1", "test_5G-2" };', rendered)
+
+    def test_configured_monitor_ssid_is_included(self):
         self.profile["comparison_ssid"] = "ap-other"
         rendered = render(self.profile)["asus-dfs-wifi.ps1"]
-        self.assertIn(b"$blob[8]=8", rendered)
-        self.assertIn(b"GetBytes('ap-other')", rendered)
+        self.assertIn(b'{ "test_5G-1", "test_5G-2", "ap-other" };', rendered)
+
+    def test_invalid_monitor_ssid_is_rejected(self):
+        self.profile["comparison_ssid"] = 'bad"name'
+        with self.assertRaises(ValueError):
+            render(self.profile)
 
 
 if __name__ == "__main__":

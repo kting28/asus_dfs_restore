@@ -6,9 +6,9 @@
   "upper_bssid": "02:00:00:00:00:11",
   "lower_ssid": "test_5G-1",
   "upper_ssid": "test_5G-2",
-  "comparison_ssid": "neighbor",
-  "additional_ssid": "other-ap",
-  "additional_mlo_ssid": "other-ap_mlo",
-  "production_ssid": "production",
+  "comparison_ssid": "",
+  "additional_ssid": "",
+  "additional_mlo_ssid": "",
+  "production_ssid": "",
   "install_prefix": "test"
 }

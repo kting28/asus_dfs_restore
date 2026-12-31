@@ -53,6 +53,7 @@ public class Row {
 }
 public static class Scanner {
     static readonly IntPtr Z=IntPtr.Zero;
+    static readonly HashSet<string> MonitoredSsids=new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @@MONITORED_SSIDS@@ };
     [DllImport("wlanapi.dll")] static extern int WlanOpenHandle(int v,IntPtr r,out int version,out IntPtr h);
     [DllImport("wlanapi.dll")] static extern int WlanCloseHandle(IntPtr h,IntPtr r);
     [DllImport("wlanapi.dll")] static extern int WlanEnumInterfaces(IntPtr h,IntPtr r,out IntPtr p);
@@ -105,11 +106,7 @@ public static class Scanner {
             int len=BitConverter.ToInt32(data,pos);
             if(len<1 || len>32) continue;
             string name=Encoding.UTF8.GetString(data,pos+4,len);
-            switch(name.ToLowerInvariant()) {
-              case "@@LOWER_SSID_LOWER@@": case "@@UPPER_SSID_LOWER@@": case "@@COMPARISON_SSID_LOWER@@":
-              case "@@ADDITIONAL_SSID_LOWER@@": case "@@ADDITIONAL_MLO_SSID_LOWER@@": case "@@PRODUCTION_SSID_LOWER@@": break;
-              default: continue;
-            }
+            if(!MonitoredSsids.Contains(name)) continue;
             Row row=new Row();
             row.Name=name; row.Channel=(freq-5000)/5;
             row.Mac=BitConverter.ToString(data,pos+40,6).Replace('-',':');
@@ -214,8 +211,9 @@ function Convert-Scan($rows,$now) {
 if ($SelfTest) {
     $t=[DateTimeOffset]::Now
     $blob=New-Object byte[] 373
-    $blob[4]=1; $blob[8]=@@COMPARISON_SSID_LEN@@
-    [Text.Encoding]::ASCII.GetBytes('@@COMPARISON_SSID@@').CopyTo($blob,12)
+    $ssid=[Text.Encoding]::ASCII.GetBytes('@@LOWER_SSID@@')
+    $blob[4]=1; $blob[8]=$ssid.Length
+    $ssid.CopyTo($blob,12)
     [BitConverter]::GetBytes([int]5220000).CopyTo($blob,100)
     [BitConverter]::GetBytes([int]360).CopyTo($blob,360)
     $blob[364]=5

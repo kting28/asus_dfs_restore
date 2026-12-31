@@ -14,6 +14,13 @@ FILES = (
     "legacy/asus-dfs-legacy-recover.sh.in",
 )
 TOKEN = re.compile(r"@@([A-Z_]+)@@")
+SSID_PATTERN = r"[A-Za-z0-9_.-]{1,32}"
+OPTIONAL_MONITOR_SSIDS = (
+    "comparison_ssid",
+    "additional_ssid",
+    "additional_mlo_ssid",
+    "production_ssid",
+)
 
 
 def values(profile):
@@ -23,16 +30,16 @@ def values(profile):
         "router_user": r"[A-Za-z_][A-Za-z0-9_.-]{0,63}",
         "lower_bssid": r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}",
         "upper_bssid": r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}",
-        "lower_ssid": r"[A-Za-z0-9_.-]{1,32}",
-        "upper_ssid": r"[A-Za-z0-9_.-]{1,32}",
-        "comparison_ssid": r"[A-Za-z0-9_.-]{1,32}",
-        "additional_ssid": r"[A-Za-z0-9_.-]{1,32}",
-        "additional_mlo_ssid": r"[A-Za-z0-9_.-]{1,32}",
-        "production_ssid": r"[A-Za-z0-9_.-]{1,32}",
-        "install_prefix": r"[A-Za-z0-9_.-]{1,32}",
+        "lower_ssid": SSID_PATTERN,
+        "upper_ssid": SSID_PATTERN,
+        "install_prefix": SSID_PATTERN,
     }.items():
         if not isinstance(p.get(key), str) or not re.fullmatch(pattern, p[key]):
             raise ValueError("Invalid or missing profile setting: " + key)
+    for key in OPTIONAL_MONITOR_SSIDS:
+        ssid = p.setdefault(key, "")
+        if not isinstance(ssid, str) or (ssid and not re.fullmatch(SSID_PATTERN, ssid)):
+            raise ValueError("Invalid profile setting: " + key)
     port = p.get("router_port")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Invalid router_port")
@@ -51,16 +58,13 @@ def values(profile):
                for k in ("lower_ssid", "upper_ssid")):
         raise ValueError("Windows installer prefix must match a monitored SSID")
     result = {key.upper(): str(value) for key, value in p.items()}
-    result.update({
-        key.upper() + "_LOWER": value.lower()
-        for key, value in p.items() if key.endswith("_ssid")
-    })
+    monitored_keys = ("lower_ssid", "upper_ssid", *OPTIONAL_MONITOR_SSIDS)
     result.update(
         LOWER_SUFFIX=p["lower_bssid"][-5:],
         UPPER_SUFFIX=p["upper_bssid"][-5:],
         LOWER_SSID_SUFFIX=low[1],
         UPPER_SSID_SUFFIX=high[1],
-        COMPARISON_SSID_LEN=str(len(p["comparison_ssid"])),
+        MONITORED_SSIDS=", ".join(f'"{p[key]}"' for key in monitored_keys if p[key]),
     )
     return result
 
