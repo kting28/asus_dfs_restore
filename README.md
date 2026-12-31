@@ -47,11 +47,22 @@ It waits for safe conditions, then asks the router's own driver to restore
 | `site.example.json` | Example configuration using non-production identifiers |
 | `docs/` | Design, operations and evidence |
 
+## Prerequisites
+
+**Key-based SSH access to the router's stock ASUSWRT firmware must already
+work from WSL.** Enable SSH on the router, authorize your public key for the
+router account, and verify the router's SSH host key from WSL. The launcher
+runs without prompts, so test access as the same WSL user who will run it.
+Use the same SSH host, port, and user in `local/site.json`.
+
+```sh
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -p PORT USER@HOST 'echo SSH_OK'
+```
+
 ## Configure locally
 
-Run from WSL as your regular user. Python 3.9+, OpenSSH and a verified SSH host
-key are required. Use SSH key authentication. Do not store passwords or keys
-in the repository.
+Run from WSL as your regular user with Python 3.9+ and OpenSSH installed.
+Keep passwords and private keys outside the repository.
 
 ```sh
 mkdir -p local
