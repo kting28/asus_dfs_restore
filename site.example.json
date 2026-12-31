@@ -1,0 +1,14 @@
+{
+  "router_host": "192.0.2.10",
+  "router_user": "admin",
+  "router_port": 22,
+  "lower_bssid": "02:00:00:00:00:10",
+  "upper_bssid": "02:00:00:00:00:11",
+  "lower_ssid": "test_5G-1",
+  "upper_ssid": "test_5G-2",
+  "comparison_ssid": "neighbor",
+  "additional_ssid": "other-ap",
+  "additional_mlo_ssid": "other-ap_mlo",
+  "production_ssid": "production",
+  "install_prefix": "test"
+}

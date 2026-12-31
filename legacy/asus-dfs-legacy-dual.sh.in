@@ -1,0 +1,280 @@
+#!/bin/bash
+# ASUS GT-AXE16000 / WSL v2 dual radio. Run as the same non-root user as asus-dfs-monitor.
+# bash asus-dfs-legacy-dual.sh --check   (read-only)
+# bash asus-dfs-legacy-dual.sh --install (enables automatic recovery)
+# ~/.local/bin/asus-dfs-legacy-recover --status | --disable | --enable | --uninstall
+# No credentials stored. No router settings saved. No radio restarts.
+set -eu
+umask 077
+export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C
+unset SSH_AUTH_SOCK
+exec python3 - "$0" "$@" <<'PY'
+import sys, os, time, json, subprocess, re, fcntl, shutil
+from datetime import datetime
+from pathlib import Path
+
+root = Path.home()/'.local/state/asus-dfs-legacy-recover'
+exe = Path.home()/'.local/bin/asus-dfs-legacy-recover'
+flag, state, logfile = [root/x for x in ('enabled','state.json','recovery.log')]
+tag = '# asus-dfs-legacy-recover-eth8-v1'
+# Keep the original cron tag to replace both v1 entries on upgrade.
+blocks={'eth7':range(36,65,4),'eth8':range(100,129,4)}
+def valid(i,s):
+    return s in {f'{ch}/160' for ch in blocks[i]}
+cooldown, retry, extended = 2100, 900, 3600
+ssh = ['ssh','-nT','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
+       '-o','ConnectTimeout=5','-o','ConnectionAttempts=1','-p','@@ROUTER_PORT@@','@@ROUTER_USER@@@@@ROUTER_HOST@@']
+# The router only runs read-only checks and, when due, ONE driver-managed CAC.
+# Check the identity, radio state, and exact current width again at dispatch.
+template = r'''
+set -e
+test "$(nvram get wl1_ifname)" = eth8 || { echo "unexpected wl1 mapping" >&2; exit 1; }
+up=$(wl -i eth8 isup)
+[ "$up" = 1 ] || { echo DOWN; exit 0; }
+st=$(wl -i eth8 status)
+echo "$st" | grep -qi 'BSSID: *@@UPPER_BSSID@@' || { echo "unexpected eth8 BSSID" >&2; exit 1; }
+echo "$st" | grep -Fq 'SSID: "@@UPPER_SSID@@"' || { echo "unexpected SSID" >&2; exit 1; }
+spec=$(wl -i eth8 chanspec)
+move=$(wl -i eth8 dfs_ap_move)
+channels=$(wl -i eth8 chan_info)
+test -r /tmp/syslog.log
+radar=$(grep -i 'eth8: Radar detected' /tmp/syslog.log | tail -1)
+echo "UPTIME $(cut -d. -f1 /proc/uptime)"
+echo "SPEC $spec"
+echo "RADAR $radar"
+grep -E 'acsd: acs_set_chspec: .*[/]160.*ACS_CSTIMER|eth8: Radar detected' /tmp/syslog.log | tail -80
+echo "$move"
+echo "$channels"
+'''
+def probe(i):
+    if i=='eth8': return template
+    assert i=='eth7'
+    return template.replace('eth8','eth7').replace('wl1','wl0').replace('@@UPPER_SUFFIX@@','@@LOWER_SUFFIX@@').replace('@@UPPER_SSID_SUFFIX@@','@@LOWER_SSID_SUFFIX@@')
+
+def remote(cmd):
+    p=subprocess.run(ssh+[cmd], capture_output=True, text=True, errors='replace', timeout=14)
+    if p.returncode:
+        raise RuntimeError('SSH/router: '+(p.stderr.strip() or 'exit '+str(p.returncode))[:300])
+    return p.stdout
+
+def parse(i,raw):
+    if raw.strip()=='DOWN': return dict(kind='disabled',spec='down')
+    def get(pattern):
+        m=re.search(pattern,raw,re.M)
+        if not m: raise ValueError('Unrecognized router output: '+pattern)
+        return m[1]
+    rawspec=get(r'^SPEC (.+)$')
+    spec=rawspec.split()[0]
+    x=dict(spec=spec, rawspec=rawspec, uptime=int(get(r'^UPTIME (\d+)')), radar=get(r'^RADAR (.*)$'))
+    main=get(r'^@0: state: (.+)$')
+    bg=get(r'^@1: state: (.+)$')
+    # Only use a timer selection logged after the latest radar event on this radio.
+    after=raw.partition('\n'+x['radar']+'\n')[2] if x['radar'] else ''
+    x['acs']=next((a for a in reversed(re.findall(r'acsd: acs_set_chspec: \S+ \((\d+/160)\) for reason ACS_CSTIMER',after)) if valid(i,a)),None)
+    if spec.endswith('/160'):
+        kind='verified' if valid(i,spec) and main.startswith('In-Service Monitoring(ISM),') and 'chanspec: '+spec+' ' in main else '160 already in use or settling'
+    elif spec not in {str(ch)+'/80' for ch in (range(36,49,4) if i=='eth7' else (149,153,157,161))}:
+        kind='other width or transient scan'
+    elif ('dfs AP move in IDLE state' not in raw or not bg.startswith('IDLE,')
+          or 'chanspec: '+spec+' ' not in main or not main.startswith(('IDLE,','In-Service Monitoring(ISM),'))):
+        kind='busy'
+    else:
+        rows=[get(r'^Channel\s+'+str(ch)+r'\s+(.+)$') for ch in blocks[i]]
+        kind='blocked' if any(re.search(r'inactive|disabled|unavailable|blocked|non.occupancy',r,re.I) for r in rows) else 'eligible'
+    x['kind']=kind
+    return x
+
+def log(msg):
+    line=datetime.now().astimezone().isoformat(timespec='seconds')+' '+msg
+    with logfile.open('a') as f: print(line,file=f)
+    print(line,flush=True)
+
+def save(d):
+    tmp=root/'state.tmp'
+    tmp.write_text(json.dumps(d,indent=2)+'\n')
+    tmp.replace(state)
+
+def decide(i,d,x,t,hold):
+    # Reset on lost monitoring, reboot, or clock jump. Never infer a radar
+    # deadline from Broadcom's retained radar_status or a historical syslog line.
+    k=x['kind']
+    gap=t-d.get('last',0)
+    if k=='disabled':
+        return {'last':t,'status':'radio disabled'},False
+    reason=''
+    if not d.get('uptime'): reason='initial observation'
+    elif gap<0 or gap>120: reason='polling gap or clock change'
+    elif abs(x['uptime']-d['uptime']-gap)>90: reason='router uptime changed'
+    elif x['radar'] and x['radar']!=d.get('radar'): reason='new radar log entry'
+    if reason:
+        previous=d.get('verified')
+        d={'reset_reason':reason}
+        if reason=='new radar log entry' and valid(i,previous): d['verified']=previous
+    # A rotated log is not a new radar event.
+    d.update(last=t,uptime=x['uptime'],radar=x['radar'] or d.get('radar',''),spec=x['spec'])
+    def result(s,action=False):
+        d['status']=s
+        return d,action
+    if k in ('verified','160 already in use or settling'):
+        for key in ('due','pending','tries','fallback'): d.pop(key,None)
+        if k=='verified':
+            d['verified']=x['spec']
+            d.pop('target',None)
+            return result('verified ISM')
+        return result(k)
+    if k=='blocked':
+        d.pop('pending',None)
+        d.setdefault('due',t+cooldown)
+        d.setdefault('tries',0)
+        return result('target blocked; waiting for driver clearance')
+    if k!='eligible': return result(k)
+    if 'due' not in d:
+        d.update(due=t+cooldown,tries=0,fallback=t)
+    if d.get('pending') and t-d['pending']>=150:
+        d.pop('pending')
+        return result('move unverified; waiting for retry')
+    if t<d['due']:
+        return result('awaiting verification' if d.get('pending') else 'cooldown / backoff')
+    target=x['acs'] or d.get('verified')
+    if not valid(i,target): return result('waiting for ASUS primary')
+    d['target']=target
+    if hold: return result('waiting for other radio')
+    d['tries']+=1
+    d['pending']=t
+    d['due']=t+(extended if d['tries']>=3 else retry)
+    return result('requesting '+target+' attempt '+str(d['tries']),True)
+
+def guard(i,x):
+    # Compare the same raw wl format in both probes, including its optional hex code.
+    raw=x['rawspec']
+    if not re.fullmatch(r'[0-9]+/80(?:[ \t]+\(0x[0-9a-fA-F]+\))?[ \t]*',raw):
+        raise ValueError('Unexpected chanspec format: '+raw)
+    stamp=x['radar'][:15]
+    if not re.fullmatch(r'[A-Za-z0-9 :]*',stamp):
+        raise ValueError('Unexpected syslog timestamp')
+    return probe(i)+r'''
+skip() { echo "SKIP $1"; exit 0; }
+[ "$spec" = "EXPECTED" ] || skip "chanspec changed to $spec"
+[ "$(echo "$radar" | cut -c1-15)" = "RDATE" ] || skip "radar log changed"
+echo "$move" | grep -q 'dfs AP move in IDLE state' || skip "move active"
+echo "$move" | grep -q '^@1: state: IDLE,' || skip "background busy"
+echo "$move" | grep -Eq '^@0: state: (IDLE,|In-Service Monitoring)' || skip "primary busy"
+for ch in BLOCK; do
+    row=$(echo "$channels" | grep -E "^Channel[[:space:]]+$ch[[:space:]]") || skip "missing channel $ch"
+    if echo "$row" | grep -Eiq 'inactive|blocked|unavailable|disabled|non.occupancy'; then skip "blocked $ch"; fi
+done
+'''.replace('BLOCK',' '.join(map(str,blocks[i]))).replace('EXPECTED',raw).replace('RDATE',stamp)
+
+
+def readstate():
+    d=json.loads(state.read_text()) if state.exists() else {}
+    return d if d.get('version')==2 else {'version':2}
+
+def tick():
+    if not flag.exists(): return
+    data=readstate()
+    samples={}
+    for i in blocks:
+        try: samples[i]=parse(i,remote(probe(i)))
+        except Exception as err: log(i+' check failed: '+str(err)[:300])
+    hold=len(samples)!=2 or any(x['kind'] in ('busy','160 already in use or settling','other width or transient scan') for x in samples.values())
+    for i,x in samples.items():
+        t=int(time.time())
+        d=data.get(i,{})
+        old=d.get('status')
+        d,send=decide(i,d,x,t,hold or t<data.get('reserve',0))
+        data[i]=d
+        why=d.pop('reset_reason',None)
+        if why: log(i+' timer reset: '+why)
+        if send: data['reserve']=t+180
+        save(data)
+        if old!=d['status'] or send: log(i+' '+x['spec']+' '+d['status'])
+        if send and flag.exists():
+            target=d['target']
+            if not valid(i,target): raise ValueError('invalid primary')
+            out=remote(guard(i,x)+f'wl -i {i} dfs_ap_move {target}\necho ACCEPTED\n')
+            last=out.strip().splitlines()[-1]
+            if last=='ACCEPTED':
+                log(i+' driver request accepted; verification pending')
+            elif last.startswith('SKIP ') or last=='DOWN':
+                d.pop('pending',None)
+                d['tries']-=1
+                d['due']=int(time.time())+60
+                d['status']='no request sent: '+last
+                save(data)
+                log(i+' '+d['status'])
+            else: raise RuntimeError('dispatch outcome unknown')
+
+def cron(add):
+    p=subprocess.run(['crontab','-l'],capture_output=True,text=True)
+    if p.returncode and not (p.returncode==1 and 'no crontab for' in p.stderr):
+        raise RuntimeError(p.stderr.strip() or 'cannot read crontab')
+    lines=[s for s in p.stdout.splitlines() if not s.endswith(tag)]
+    if add:
+        job='"$HOME/.local/bin/asus-dfs-legacy-recover" --tick >>"$HOME/.local/state/asus-dfs-legacy-recover/cron.log" 2>&1 '+tag
+        lines.extend(['* * * * * '+job,'* * * * * sleep 30 && '+job])
+    data=''.join(s+'\n' for s in lines)
+    if data!=p.stdout: subprocess.run(['crontab','-'],input=data,text=True,check=True)
+
+def main():
+    if os.geteuid()==0: sys.exit('Use your regular WSL account, without sudo.')
+    root.mkdir(parents=True,exist_ok=True)
+    lock=(root/'lock').open('a')
+    op=sys.argv[2] if len(sys.argv)==3 else '--help'
+    try: fcntl.flock(lock,fcntl.LOCK_EX | (fcntl.LOCK_NB if op=='--tick' else 0))
+    except BlockingIOError: return
+    if op=='--tick':
+        try: tick()
+        except Exception as err:
+            log('check failed: '+str(err)[:360])
+            sys.exit(1)
+    elif op=='--status':
+        print('Enabled:',flag.exists())
+        print('Log:',logfile)
+        data=readstate()
+        for i in blocks:
+            d=data.get(i,{})
+            print(i,d.get('spec',''),d.get('status','awaiting sample'),'last verified',d.get('verified','-'),'target',d.get('target','-'))
+            for key in ('last','due'):
+                if key in d: print(key,datetime.fromtimestamp(d[key]).astimezone().isoformat())
+        if logfile.exists(): print('\n'.join(logfile.read_text().splitlines()[-8:]))
+    elif op in ('--disable','--uninstall'):
+        flag.unlink(missing_ok=True)
+        if op=='--uninstall':
+            cron(False)
+            exe.unlink(missing_ok=True)
+        log(op[2:]+' complete; history retained. No new moves will be requested.')
+    elif op in ('--install','--enable','--check'):
+        samples={}
+        for i in blocks:
+            x=samples[i]=parse(i,remote(probe(i)))
+            print('Read-only probe:',i,x['spec'],x['kind'])
+            if x['kind']=='eligible':
+                check=remote(guard(i,x)+'echo READY\n').strip().splitlines()[-1]
+                print('Read-only dispatch guard:',check)
+                if check!='READY': sys.exit(1)
+        if op=='--check': return
+        if all(x['kind']=='disabled' for x in samples.values()): sys.exit('Both radios down')
+        if op=='--install':
+            exe.parent.mkdir(parents=True,exist_ok=True)
+            tmp=root/'install.tmp'
+            shutil.copyfile(sys.argv[1],tmp)
+            tmp.chmod(0o700)
+            tmp.replace(exe)
+        if not exe.is_file(): sys.exit('Run --install first.')
+        cron(True)
+        if not flag.exists():
+            state.unlink(missing_ok=True)
+            flag.touch()
+        data=readstate()
+        for i,x in samples.items():
+            if x['kind']=='verified':
+                data[i]=decide(i,{},x,int(time.time()),True)[0]
+        save(data)
+        log('enabled eth7 and eth8; polling every 30s via user cron')
+        print('Check after 1 minute:',exe,'--status')
+    else:
+        print('Use --check (read only), --install (enable), --status, --disable, --enable or --uninstall.')
+if __name__=='__main__':
+    main()
+PY

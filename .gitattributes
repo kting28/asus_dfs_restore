@@ -1,0 +1,5 @@
+*.sh.in text eol=lf
+*.ps1.in -text whitespace=cr-at-eol,-blank-at-eof
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf

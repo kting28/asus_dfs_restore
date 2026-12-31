@@ -1,0 +1,109 @@
+#!/bin/bash
+# ASUS DFS Restore read-only monitor. Run as your normal WSL user, never with sudo.
+# bash asus-dfs-monitor.sh --install  |  bash asus-dfs-monitor.sh  (one sample)
+set -euo pipefail
+umask 077
+export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C
+dir="$HOME/.local/state/asus-dfs-monitor"
+exe="$HOME/.local/bin/asus-dfs-monitor"
+mkdir -p "$dir" "$HOME/.local/bin"
+exec 9>"$dir/lock"
+flock -n 9 || { echo 'Another check is running.' >&2; exit 1; }
+tmp=$(mktemp -d "$dir/run.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+case "${1:-}" in
+  --install)
+    command -v crontab >/dev/null || { echo 'Install cron first.' >&2; exit 1; }
+    # Test without the interactive agent, just as cron will run.
+    unset SSH_AUTH_SOCK
+    ;;
+  '') ;;
+  *) echo 'Usage: bash asus-dfs-monitor.sh [--install]' >&2; exit 2 ;;
+esac
+if ! timeout 28s ssh -T -n -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o ConnectTimeout=6 -o ConnectionAttempts=1 -p @@ROUTER_PORT@@ @@ROUTER_USER@@@@@ROUTER_HOST@@ '
+  for radio in eth7 eth8; do
+    echo "@@ $radio"
+    wl -i "$radio" status | grep -E "Channel:|Chanspec:|Primary channel:|Channel Utilization"
+    wl -i "$radio" dfs_status
+    wl -i "$radio" radar_status
+  done
+  echo "@@ log"
+  grep -i "Radar detected" /tmp/syslog.log | tail -20
+' >"$tmp/data" 2>"$tmp/error"; then
+    { date -Is; cat "$tmp/error"; echo "SSH failed or timed out"; } | tee -a "$dir/errors.log" >&2
+    exit 1
+fi
+python3 - "$dir" "$tmp/data" <<'PY'
+import csv, re, sys
+from pathlib import Path
+from datetime import datetime
+root, src = map(Path,sys.argv[1:])
+now = datetime.now().astimezone().isoformat(timespec="seconds")
+raw = src.read_text(errors="replace")
+def append(name, header, rows):
+    path = root/name
+    with path.open("a",newline="") as f:
+        w = csv.writer(f)
+        if f.tell()==0: w.writerow(header)
+        w.writerows(rows)
+parts = re.split(r"(?m)^@@ (eth7|eth8|log)\s*$",raw)
+blocks = dict(zip(parts[1::2],parts[2::2]))
+rows, changes = [], []
+for radio in ("eth7","eth8"):
+    b = blocks.get(radio,"")
+    def get(p):
+        m = re.search(p,b,re.M)
+        return m[1].strip() if m else ""
+    ch = get(r"Primary channel:\s*(\d+)") or get(r"Channel:\s*(\d+)")
+    width = get(r"Chanspec:.*?\b(20|40|80|160)\s*MHz") or get(r"Channel:\s*\d+/(\d+)")
+    state = get(r"^state (.*?) time elapsed") or "unknown"
+    radar = get(r"^DFS:\s*(\S+)") or ("none" if "NO RADAR DETECTED" in b else "unknown")
+    if not (ch and width):
+        (root/"unexpected.txt").write_text(raw)
+        sys.exit("Missing channel or width for "+radio+"; see unexpected.txt")
+    rows.append([now,radio,ch,width,state,radar])
+    print(now,radio,ch+"/"+width,state,"stored radar:",radar)
+    last = root/(radio+".last")
+    old = last.read_text().strip() if last.exists() else ""
+    current = ch+"/"+width
+    if old != current:
+        changes.append([now,radio,old or "baseline",current])
+events = [v for v in blocks.get("log","").splitlines() if "radar detected" in v.lower()]
+seen = root/"recent.txt"
+previous = set(seen.read_text().splitlines()) if seen.exists() else set()
+fresh = [v for v in events if v not in previous]
+append("samples.csv",["timestamp","radio","primary","width_mhz","dfs_state","stored_radar"],rows)
+if changes:
+    append("changes.csv",["timestamp","radio","from","to"],changes)
+if changes or fresh:
+    with (root/"events.log").open("a") as f:
+        print(now, "baseline (includes prior events)" if not seen.exists() else "change or new log entry",file=f)
+        print(raw.split("@@ log")[0],file=f)
+        for v in fresh: print(v,file=f)
+if events: seen.write_text("\n".join(events)+"\n")
+else: seen.touch()
+for _,radio,ch,width,*_ in rows:
+    (root/(radio+".last")).write_text(ch+"/"+width)
+PY
+if [[ ${1:-} == --install ]]; then
+    if ! crontab -l >"$tmp/old" 2>"$tmp/err"; then
+        grep -q '^no crontab for ' "$tmp/err" || { cat "$tmp/err" >&2; exit 1; }
+        : >"$tmp/old"
+    fi
+    if [[ ! "$0" -ef "$exe" ]]; then
+        if [[ -e "$exe" ]] && ! cmp -s "$0" "$exe"; then
+            echo "Different file already at $exe. No cron changes made." >&2
+            exit 1
+        fi
+        install -m 700 "$0" "$exe"
+    fi
+    awk '!/ # asus-dfs-monitor-30s$/' "$tmp/old" >"$tmp/new"
+    cat >>"$tmp/new" <<'CRON'
+* * * * * "$HOME/.local/bin/asus-dfs-monitor" >/dev/null 2>>"$HOME/.local/state/asus-dfs-monitor/cron.log" # asus-dfs-monitor-30s
+* * * * * sleep 30 && "$HOME/.local/bin/asus-dfs-monitor" >/dev/null 2>>"$HOME/.local/state/asus-dfs-monitor/cron.log" # asus-dfs-monitor-30s
+CRON
+    crontab "$tmp/new"
+    crontab -l | grep ' # asus-dfs-monitor-30s$'
+    echo "Logs: $dir"
+fi

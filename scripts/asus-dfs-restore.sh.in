@@ -1,0 +1,451 @@
+#!/bin/sh
+# ASUS GT-AXE16000 | RAM-only DFS recovery v1.5.1. Run from WSL with sh.
+# WSL: check, selftest, start, status, stop. No permanent router changes.
+set -u
+umask 077
+D=/tmp/asus-dfs-restore
+F=$D/worker.sh
+ssh_router() {
+    ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 -p @@ROUTER_PORT@@ @@ROUTER_USER@@@@@ROUTER_HOST@@ "$@"
+}
+case "${1:-}" in
+check|selftest|start)
+    lab=$D/test-$$
+    /bin/sh -n "$0" || exit 1
+    if [ "$(id -u)" = 0 ]; then echo 'Run as your regular WSL user.'; exit 1; fi
+    if [ "$1" = start ] && [ -e "$HOME/.local/state/asus-dfs-legacy-recover/enabled" ]; then
+        echo 'Disable the WSL mover first with ~/.local/bin/asus-dfs-legacy-recover --disable' >&2
+        exit 1
+    fi
+    ssh_router "set -e
+        PATH=/bin:/sbin:/usr/bin:/usr/sbin
+        export PATH
+        umask 077
+        # On this firmware a bare sh can resolve to a memory utility.
+        test -x /bin/busybox || { echo 'Missing /bin/busybox; stopping' >&2; exit 1; }
+        missing=
+        for util in ls awk mkdir cat rm mv sleep wl nvram grep cut wc tail rmdir strings date; do
+            found=0
+            for dir in /usr/sbin /usr/bin /sbin /bin; do
+                if [ -x \"\$dir/\$util\" ]; then found=1; break; fi
+            done
+            if [ \"\$found\" = 0 ]; then missing=\"\$missing \$util\"; fi
+        done
+        if [ -n \"\$missing\" ]; then echo \"No executable in router PATH for:\$missing\" >&2; exit 1; fi
+        d=$D
+        if [ ! -d \"\$d\" ]; then mkdir \"\$d\"; fi
+        test ! -L \"\$d\" || { echo 'Refusing symbolic link' >&2; exit 1; }
+        owner=\$(awk '/^Uid:/ {print \$3; exit}' /proc/self/status)
+        case \"\$owner\" in ''|*[!0-9]*) echo 'Cannot read effective UID' >&2; exit 1;; esac
+        ls -ldn \"\$d\" | awk -v uid=\"\$owner\" '
+            NR==1 && \$1==\"drwx------\" && \$3 ~ /^[0-9]+$/ && \$3==uid { ok=1 }
+            END {exit !ok}' || { echo 'Cannot verify private directory (owner or mode). Diagnostic:' >&2; ls -ldn \"\$d\" >&2; exit 1; }
+        tmp=\$d/upload.\$\$
+        trap 'rm -f \"\$tmp\"' 0
+        cat > \"\$tmp\"
+        /bin/busybox sh -n \"\$tmp\" || exit 1
+        result=\$(/bin/busybox sh \"\$tmp\" probe) || { echo \"\$result\"; exit 1; }
+        echo \"\$result\"
+        case \"\$result\" in *ASUS_DFS_PROBE_OK) ;; *) echo 'Probe incomplete; stopped' >&2; exit 1;; esac
+        if [ '$1' = selftest ]; then
+            mkdir $lab || exit 1
+            mv \"\$tmp\" $lab/worker.sh || exit 1
+            /bin/busybox sh $lab/worker.sh simulate || exit 1
+            (trap '' HUP; exec /bin/busybox sh $lab/worker.sh worker) </dev/null >$lab/console 2>&1 &
+            sleep 3
+            /bin/busybox sh $lab/worker.sh report || exit 1
+        fi
+        if [ '$1' = start ]; then
+            if [ -d $D/lock ]; then echo 'Already started or stale lock. Check status.'; exit 1; fi
+            mv \"\$tmp\" $F
+            (trap '' HUP; exec /bin/busybox sh $F worker) </dev/null >$D/console 2>&1 &
+            sleep 3
+            /bin/busybox sh $F report
+        fi" < "$0"
+    result=$?
+    [ "$result" = 0 ] || exit "$result"
+    if [ "$1" = selftest ]; then
+        sleep 4
+        echo 'Testing worker after SSH disconnect'
+        ssh_router "set -e
+            cd $lab || exit 1
+            /bin/busybox sh $lab/worker.sh report || exit 1
+            /bin/busybox sh $lab/worker.sh halt || exit 1
+            test ! -d lock || exit 1
+            test -s heartbeat || exit 1
+            test -s eth7.state && test -s eth8.state || exit 1
+            test \"\$(cat cycles)\" -ge 2 || exit 1
+            if grep -q 'probe failed' events; then cat events; exit 1; fi
+            if [ -s console ]; then cat console; exit 1; fi
+            rm -f worker.sh cycles events console heartbeat stop eth7.status eth8.status eth7.state eth8.state
+            cd $D
+            rmdir $lab || exit 1
+            echo ASUS_DFS_SELFTEST_OK" || exit 1
+    fi
+    if [ "$1" = start ]; then
+        sleep 2
+        echo 'Rechecking after SSH disconnect'
+        ssh_router "/bin/busybox sh $F report" || exit 1
+    fi
+    exit 0
+    ;;
+status|stop)
+    action=report
+    [ "$1" = stop ] && action=halt
+    ssh_router "if [ -f $F ]; then /bin/busybox sh $F $action; else echo 'Router worker absent. Use start after reboot.'; exit 1; fi"
+    exit $?
+    ;;
+probe|worker|report|halt|simulate) ;;
+*) echo "Run from WSL: sh $0 check|selftest|start|status|stop"; exit 2 ;;
+esac
+
+# Router side. No sourcing of state files. All deadlines use router uptime.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+syslog=/tmp/syslog.log
+labmode=0
+case "$0" in
+    /tmp/asus-dfs-restore/test-*/worker.sh) D=${0%/*}; F=$0; labmode=1 ;;
+esac
+role=$1
+request_move() {
+    # Only the installed production worker may issue a driver move.
+    if [ "$labmode" != 0 ] || [ "$role" != worker ] || [ "$0" != /tmp/asus-dfs-restore/worker.sh ]; then
+        return 1
+    fi
+    wl -i "$i" dfs_ap_move "$target"
+}
+clock() { cut -d. -f1 /proc/uptime; }
+log() {
+    if [ -f "$D/events" ] && [ "$(wc -c < "$D/events")" -gt 65536 ]; then
+        mv "$D/events" "$D/events.old"
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$D/events"
+}
+alive() {
+    pid=$(cat "$D/lock/pid" 2>/dev/null) || return 1
+    case "$pid" in ''|*[!0-9]*) return 1;; esac
+    kill -0 "$pid" 2>/dev/null || return 1
+    # The process may exit between the PID check and opening procfs.
+    args=$(strings "/proc/$pid/cmdline" 2>&1) || {
+        if [ -d "$D/lock" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "Unable to verify PID $pid: $args" >&2
+        fi
+        return 1
+    }
+    echo "$args" | grep -Fxq "$F"
+}
+radio() {
+    i=$1
+    case "$i" in
+      eth7) unit=wl0; mac=@@LOWER_BSSID@@; block='36 40 44 48 52 56 60 64'; fall='36 40 44 48' ;;
+      eth8) unit=wl1; mac=@@UPPER_BSSID@@; block='100 104 108 112 116 120 124 128'; fall='149 153 157 161' ;;
+      *) return 1 ;;
+    esac
+}
+valid() {
+    for ch in $block; do [ "$1" = "$ch/160" ] && return 0; done
+    return 1
+}
+snapshot() {
+    spec=unknown
+    [ "$(nvram get "${unit}_ifname")" = "$i" ] || return 1
+    up=$(wl -i "$i" isup) || return 1
+    if [ "$up" = 0 ]; then spec=down; kind=disabled; return 0; fi
+    [ "$up" = 1 ] || return 1
+    st=$(wl -i "$i" status) || return 1
+    # SSIDs are user labels. Match the actual BSSID field on the expected radio.
+    echo "$st" | grep -Eiq "^[[:space:]]*BSSID:[[:space:]]+$mac([[:space:]]|$)" || return 1
+    raw=$(wl -i "$i" chanspec) || return 1
+    spec=${raw%% *}
+    move=$(wl -i "$i" dfs_ap_move) || return 1
+    main=$(echo "$move" | grep '^@0: state: ') || return 1
+    echo "$move" | grep -q '^@1: state: ' || return 1
+    # A timer candidate counts only after this interface's latest radar entry.
+    picks=$(awk -v dev="$i:" -v block=" $block " '
+        index($0,dev " Radar detected") {rad=substr($0,1,15); choice=""}
+        rad && /acsd: acs_set_chspec:/ && /for reason ACS_CSTIMER/ {
+            for(j=1;j<=NF;j++) if($j ~ /^\([0-9]+\/160\)$/) {
+                n=$j; sub(/^\(/,"",n); sub(/\/160\)$/,"",n)
+                if(index(block," " n " ")) choice=n "/160"
+            }
+        }
+        END {print rad "|" choice}' "$syslog") || return 1
+    radar=${picks%|*}
+    acs=${picks#*|}
+    kind=busy
+    echo "$main" | grep -Fq "chanspec: $spec " || return 0
+    if valid "$spec"; then
+        if echo "$main" | grep -Fq '@0: state: In-Service Monitoring(ISM),'; then kind=verified; fi
+        return 0
+    fi
+    case " $fall " in *" ${spec%/80} "*) ;; *) return 0;; esac
+    [ "$spec" = "${spec%/80}/80" ] || return 0
+    echo "$move" | grep -Fq 'dfs AP move in IDLE state' || return 0
+    echo "$move" | grep -q '^@1: state: IDLE,' || return 0
+    echo "$main" | grep -q '^@0: state: IDLE,' || return 0
+    inspect_block
+}
+inspect_block() {
+    info=$(wl -i "$i" chan_info) || return 1
+    kind=blocked
+    for ch in $block; do
+        row=$(echo "$info" | grep -E "^Channel[[:space:]]+$ch[[:space:]]") || return 1
+        echo "$row" | grep -Eiq 'inactive|disabled|unavailable|blocked|non.occupancy' && return 0
+    done
+    kind=eligible
+    return 0
+}
+note() {
+    msg="$i $spec $*"
+    if [ "$(cat "$D/$i.status" 2>/dev/null)" != "$msg" ]; then
+        log "$msg"
+        echo "$msg" > "$D/$i.status"
+    fi
+}
+# State: verified spec, next eligible uptime, tries, last radar timestamp.
+tick() {
+    radio "$1" || return 1
+    if ! snapshot; then note 'probe failed; holding'; return; fi
+    prev=-; due=0; tries=0; old=
+    if [ -f "$D/$i.state" ]; then
+        IFS='|' read -r prev due tries old < "$D/$i.state" || return 1
+    fi
+    now=$(clock)
+    if [ "$kind" = disabled ]; then
+        rm -f "$D/$i.state"; note disabled; return
+    fi
+    if [ -n "$radar" ] && [ "$radar" != "$old" ]; then
+        old=$radar; due=0; tries=0
+    fi
+    if [ "$kind" = verified ]; then
+        prev=$spec; due=0; tries=0; note 'verified ISM'
+    elif [ "$kind" = busy ]; then
+        note 'busy, scanning or unsupported channel'
+    else
+        if [ "$due" -eq 0 ]; then due=$((now+2100)); fi
+        target=$acs
+        valid "$target" || target=$prev
+        if [ "$kind" = blocked ]; then note 'driver blocked'
+        elif [ "$now" -lt "$due" ]; then note "cooldown until uptime $due"
+        elif ! valid "$target"; then note 'waiting for ASUS 160 MHz selection'
+        elif [ "$now" -lt "$reserve" ] || [ "$hold" = 1 ]; then note 'waiting for other radio'
+        else
+            before=$spec; stamp=$radar; selected=$acs
+            if snapshot && [ "$kind" = eligible ] && [ "$before" = "$spec" ] &&
+               [ "$stamp" = "$radar" ] && [ "$selected" = "$acs" ] && valid "$target" &&
+               [ ! -f "$D/stop" ]; then
+                tries=$((tries+1)); reserve=$((now+180)); due=$((now+900))
+                if [ "$tries" -ge 3 ]; then due=$((now+3600)); fi
+                note "requesting $target attempt $tries"
+                if reply=$(request_move 2>&1); then
+                    log "$i driver accepted $target; awaiting ISM"
+                else
+                    log "$i driver rejected $target $reply"
+                fi
+            else
+                note 'dispatch skipped; conditions changed'
+            fi
+        fi
+    fi
+    echo "$prev|$due|$tries|$old" > "$D/$i.state"
+}
+fail() { echo "FAIL $*" >&2; exit 1; }
+case "$1" in
+simulate)
+    [ "$labmode" = 1 ] || exit 1
+    for dev in eth7 eth8; do
+        radio "$dev"
+        snapshot || fail "$dev live snapshot"
+        [ "$kind" != disabled ] || fail "$dev disabled"
+        inspect_block || fail "$dev chan_info"
+        echo "PASS $dev live identity, chan_info and DFS status ($kind)"
+    done
+    # Run the production parser and tick logic with canned driver replies.
+    # These functions exist only in this short-lived test process.
+    syslog=$D/mock.log
+    : > "$syslog"
+    : > "$D/calls"
+    label=initial; wrong=0
+    fake=1000
+    hold=0; reserve=0; phase=initial; rejection=0
+    clock() { echo "$fake"; }
+    request_move() {
+        wl -i "$i" dfs_ap_move "$target"
+    }
+    wl() {
+        if [ "$#" = 4 ]; then
+            [ "$1" = -i ] && [ "$2" = "$i" ] && [ "$3" = dfs_ap_move ] || return 1
+            echo "$2 $4" >> "$D/calls"
+            [ "$rejection" = 0 ]
+            return $?
+        fi
+        [ "$#" = 3 ] && [ "$1" = -i ] && [ "$2" = "$i" ] || return 1
+        if [ "$i" = eth7 ]; then wide=52/160; narrow=48/80; else wide=104/160; narrow=161/80; fi
+        sample=$narrow; state=IDLE; back=IDLE
+        case "$phase" in
+            initial|restored)
+                sample=$wide; state='In-Service Monitoring(ISM)'
+                if [ "$phase" = restored ] && [ "$i" = eth7 ]; then sample=60/160; fi ;;
+            busy) back=PRE-ISM ;;
+        esac
+        case "$3" in
+            isup) echo 1 ;;
+            status)
+                echo "SSID: \"$label\""
+                if [ "$wrong" = 1 ]; then echo "BSSID: 02:00:00:00:00:01"
+                else echo "BSSID: $mac    Capability: ESS RRM"; fi ;;
+            chanspec) echo "$sample (0x1234)" ;;
+            dfs_ap_move)
+                echo 'dfs AP move in IDLE state'
+                echo "@0: state: $state, time elapsed: 0ms, chanspec: $sample (0x1234)"
+                echo "@1: state: $back, time elapsed: 0ms, chanspec: none" ;;
+            chan_info)
+                for n in $block; do
+                    mark=Passive
+                    if [ "$phase" = blocked ] && [ "$n" = 56 ]; then mark=Inactive; fi
+                    echo "Channel $n 5G Band, RADAR Sensitive, $mark"
+                done ;;
+            *) return 1 ;;
+        esac
+    }
+    for dev in eth7 eth8; do
+        radio "$dev"
+        label=initial
+        snapshot || fail "$dev initial SSID"
+        label="Renamed network [5 GHz]"
+        snapshot || fail "$dev changed SSID"
+        [ "$kind" = verified ] || fail "$dev verification after rename"
+        wrong=1
+        label="BSSID: $mac"
+        if snapshot; then fail "$dev accepted incorrect BSSID"; fi
+        wrong=0
+    done
+    label="Shared network"
+    echo 'PASS simulated SSID rename and wrong BSSID rejection on both radios'
+    tick eth7; tick eth8
+    grep -Fq '52/160|0|0|' "$D/eth7.state" || fail 'initial eth7'
+    grep -Fq '104/160|0|0|' "$D/eth8.state" || fail 'initial eth8'
+    echo 'Dec 27 21:51:35 wlceventd: eth7: Radar detected' > "$syslog"
+    echo 'Dec 27 21:51:35 wlceventd: eth8: Radar detected' >> "$syslog"
+    echo 'Dec 27 22:20:00 acsd: acs_set_chspec: 0xee32 (60/160) for reason ACS_CSTIMER' >> "$syslog"
+    phase=drop; fake=1100; tick eth7; tick eth8
+    fake=3199; tick eth7; tick eth8
+    [ ! -s "$D/calls" ] || fail 'premature request'
+    fake=3200; phase=blocked; tick eth7
+    grep -q 'driver blocked' "$D/eth7.status" || fail 'blocked channel'
+    phase=busy; tick eth7
+    grep -q 'busy' "$D/eth7.status" || fail 'busy channel'
+    [ ! -s "$D/calls" ] || fail 'blocked or busy dispatched'
+    echo 'PASS simulated cooldown, blocked channel and busy scan'
+    phase=drop; tick eth7; tick eth8
+    [ "$(cat "$D/calls")" = 'eth7 60/160' ] || fail 'ACS primary or stagger'
+    fake=3379; tick eth8
+    [ "$(cat "$D/calls")" = 'eth7 60/160' ] || fail 'stagger too short'
+    fake=3380; tick eth8
+    [ "$(cat "$D/calls")" = 'eth7 60/160
+eth8 104/160' ] || fail 'last verified primary'
+    grep -q 'eth7 driver accepted 60/160' "$D/events" || fail 'eth7 acceptance'
+    grep -q 'eth8 driver accepted 104/160' "$D/events" || fail 'eth8 acceptance'
+    phase=restored; fake=3500; tick eth7; tick eth8
+    grep -q '60/160 verified ISM' "$D/eth7.status" || fail 'eth7 ISM'
+    grep -q '104/160 verified ISM' "$D/eth8.status" || fail 'eth8 ISM'
+    echo 'PASS simulated dual fallback, dynamic targets, stagger and ISM'
+    phase=drop; rejection=1; tick eth7
+    fake=5600; tick eth7
+    grep -q 'driver rejected' "$D/events" || fail 'rejected request'
+    fake=6499; tick eth7
+    grep -Fq '|6500|1|' "$D/eth7.state" || fail 'retry delay'
+    fake=6500; tick eth7
+    fake=7400; tick eth7
+    grep -Fq '|11000|3|' "$D/eth7.state" || fail 'extended delay'
+    echo 'Dec 27 23:00:01 wlceventd: eth7: Radar detected' >> "$syslog"
+    fake=7500; tick eth7
+    grep -Fq '|9600|0|' "$D/eth7.state" || fail 'radar reset'
+    awk 'BEGIN {for (j=0;j<7000;j++) print "0123456789"}' > "$D/events"
+    log 'rotation test'
+    [ -s "$D/events.old" ] || fail 'log rotation'
+    grep -q 'rotation test' "$D/events" || fail 'log write'
+    : > "$D/calls"
+    : > "$syslog"
+    rm -f "$D/eth7.state"
+    fake=8000; tick eth7
+    fake=10100; tick eth7
+    grep -q 'waiting for ASUS' "$D/eth7.status" || fail 'missing primary guard'
+    [ ! -s "$D/calls" ] || fail 'unexpected default primary'
+    echo 'PASS no primary available, no move requested'
+    rm -f "$D/mock.log" "$D/calls" "$D/events" "$D/events.old"
+    echo 'PASS simulated rejection, backoff, new radar and log rotation'
+    ;;
+probe)
+    active=0
+    # Exercise the kernel and utility interfaces the worker actually needs.
+    now=$(clock) || exit 1
+    case "$now" in ''|*[!0-9]*) echo 'Cannot read uptime' >&2; exit 1;; esac
+    strings "/proc/$$/cmdline" | grep -Fxq "$0" || {
+        echo 'Process identity check failed' >&2; exit 1
+    }
+    for dev in eth7 eth8; do
+        radio "$dev"
+        snapshot || { echo "$dev probe failed: check identity, syslog and wl output"; exit 1; }
+        echo "$dev $spec $kind"
+        if [ "$kind" != disabled ]; then active=1; fi
+    done
+    if [ "$active" = 0 ]; then echo 'Both radios down. Retry when ready.'; exit 1; fi
+    echo ASUS_DFS_PROBE_OK
+    ;;
+worker)
+    mkdir "$D/lock" || exit 1
+    trap 'rm -f "$D/lock/pid"; rmdir "$D/lock"' 0
+    trap 'exit 0' TERM INT
+    echo $$ > "$D/lock/pid"
+    rm -f "$D/stop" "$D/heartbeat" "$D/eth7.state" "$D/eth8.state" "$D/eth7.status" "$D/eth8.status"
+    log 'worker started; fresh cooldown on fallback'
+    reserve=0
+    cycles=0
+    while [ ! -f "$D/stop" ]; do
+        hold=0
+        for dev in eth7 eth8; do
+            radio "$dev"
+            if ! snapshot || [ "$kind" = busy ]; then hold=1; fi
+        done
+        tick eth7
+        tick eth8
+        clock > "$D/heartbeat"
+        if [ "$labmode" = 1 ]; then
+            cycles=$((cycles+1))
+            echo "$cycles" > "$D/cycles"
+            [ "$cycles" -lt 15 ] || break
+            sleep 2
+        else
+            sleep 30
+        fi
+    done
+    log 'worker stopped'
+    ;;
+report)
+    if alive; then echo "Running PID $pid, uptime $(clock)s"
+    elif [ -d "$D/lock" ]; then echo 'Worker identity unverified; lock still present' >&2; exit 1
+    else echo 'Worker stopped'; tail -10 "$D/console"; exit 1; fi
+    if [ -s "$D/heartbeat" ]; then
+        age=$(($(clock)-$(cat "$D/heartbeat")))
+        echo "Last poll ${age}s ago"
+        if [ "$age" -gt 120 ]; then echo 'WARNING: polling stale'; fi
+    fi
+    for dev in eth7 eth8; do
+        if [ -f "$D/$dev.status" ]; then cat "$D/$dev.status"; fi
+    done
+    tail -12 "$D/events"
+    ;;
+halt)
+    : > "$D/stop" || exit 1
+    n=0
+    # Wait for the exit trap to release the same lock checked by start.
+    while [ -d "$D/lock" ] && [ "$n" -lt 40 ]; do sleep 1; n=$((n+1)); done
+    if [ -d "$D/lock" ]; then
+        echo 'Stop timed out or lock is stale. Check status before restarting.' >&2
+        exit 1
+    fi
+    echo 'Worker stopped. Any accepted driver scan can finish.'
+    ;;
+esac

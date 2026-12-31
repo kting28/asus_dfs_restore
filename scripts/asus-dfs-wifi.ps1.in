@@ -1,0 +1,291 @@
+#requires -Version 5.1
+# Windows PowerShell. No arguments = one sample. -Install starts a 30 s
+# logon task. -Status shows recent samples. -Uninstall keeps CSV files.
+# -SelfTest exercises synthetic scans only. No router credentials needed.
+[CmdletBinding()]
+param([switch]$Install,[switch]$Uninstall,[switch]$Status,[switch]$Run,[switch]$SelfTest)
+$ErrorActionPreference = 'Stop'
+if (@($PSBoundParameters.Keys | Where-Object { $_ -in 'Install','Uninstall','Status','Run','SelfTest' }).Count -gt 1) { throw 'Choose only one mode.' }
+$homeDir = Join-Path $env:LOCALAPPDATA 'ASUSDfsWiFi'
+$dest = Join-Path $homeDir 'asus-dfs-wifi.ps1'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent()
+$taskName = 'asus-dfs-wifi-' + $user.User.Value
+$engine = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' + $dest + '" -Run'
+function Get-MonitorTask {
+    $found = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $taskName
+    if ($found -and ($found.Actions.Count -ne 1 -or $found.Actions[0].Arguments -ne $arguments -or $found.Actions[0].Execute -ne $engine)) { throw 'Task name already used by another command.' }
+    $found
+}
+if ($Uninstall) {
+    $job = Get-MonitorTask
+    if ($job) {
+        Stop-ScheduledTask -InputObject $job | Out-Null
+        Unregister-ScheduledTask -InputObject $job -Confirm:$false
+    }
+    if (Test-Path -LiteralPath $dest) {
+        if ((Get-Content -LiteralPath $dest -TotalCount 2)[1] -like '# Windows PowerShell. No arguments = one sample.*') { Remove-Item -LiteralPath $dest }
+    }
+    Write-Host "Monitor removed. Logs retained in $homeDir"
+    return
+}
+if ($Status) {
+    Get-MonitorTask | Select-Object TaskName,State | Format-Table
+    Write-Host "Logs: $homeDir"
+    foreach ($name in 'samples.csv','changes.csv','errors.log') {
+        $f = Join-Path $homeDir $name
+        if (Test-Path -LiteralPath $f) { Write-Host $name; Get-Content -LiteralPath $f -Tail 8 }
+    }
+    return
+}
+if (-not ('AsusDfs.Scanner' -as [type])) {
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace AsusDfs {
+public class Row {
+    public string Name, Mac, Width;
+    public int Channel, Signal;
+    public long Seen;
+}
+public static class Scanner {
+    static readonly IntPtr Z=IntPtr.Zero;
+    [DllImport("wlanapi.dll")] static extern int WlanOpenHandle(int v,IntPtr r,out int version,out IntPtr h);
+    [DllImport("wlanapi.dll")] static extern int WlanCloseHandle(IntPtr h,IntPtr r);
+    [DllImport("wlanapi.dll")] static extern int WlanEnumInterfaces(IntPtr h,IntPtr r,out IntPtr p);
+    [DllImport("wlanapi.dll")] static extern int WlanScan(IntPtr h,ref Guid id,IntPtr ssid,IntPtr ie,IntPtr r);
+    [DllImport("wlanapi.dll")] static extern int WlanGetNetworkBssList(IntPtr h,ref Guid id,IntPtr ssid,int type,int secure,IntPtr r,out IntPtr p);
+    [DllImport("wlanapi.dll")] static extern void WlanFreeMemory(IntPtr p);
+    static void Check(int code) {
+        if(code==5) throw new Exception("WLAN access denied. Check Windows Location access for desktop apps.");
+        if(code!=0) throw new Win32Exception(code);
+    }
+    // HT Operation and VHT Operation, including revised 160 MHz signaling.
+    public static string Width(byte[] ie, int primary) {
+        string ht="", vht="";
+        for(int i=0;i<ie.Length;) {
+            if(i+2>ie.Length) return "";
+            int tag=ie[i++], n=ie[i++];
+            if(n>ie.Length-i) return "";
+            if(tag==61 && n>=2 && ie[i]==primary) {
+                int side=ie[i+1]&3;
+                ht=(side==1||side==3) && (ie[i+1]&4)!=0 ? "40":"20";
+            }
+            if(tag==192 && n>=3) {
+                int mode=ie[i], a=ie[i+1], b=ie[i+2];
+                if(mode==1 && a>0) {
+                    int delta=Math.Abs(primary-a);
+                    if(delta!=2 && delta!=6) return "";
+                    if(b==0) vht="80";
+                    else if(Math.Abs(a-b)==8) vht="160";
+                    else if(Math.Abs(a-b)>16) vht="80+80";
+                    else return "";
+                } else if(mode==2) vht="160";
+                else if(mode==3) vht="80+80";
+                else if(mode!=0) return "";
+            }
+            i+=n;
+        }
+        return vht!=""?vht:ht;
+    }
+    // Windows WLAN_BSS_LIST and WLAN_BSS_ENTRY offsets, default 8-byte packing.
+    public static List<Row> Decode(byte[] data) {
+        List<Row> rows=new List<Row>();
+        if(data.Length<8) return rows;
+        int count=BitConverter.ToInt32(data,4);
+        const int stride=360;
+        if(count<0 || count>(data.Length-8)/stride) return rows;
+        for(int k=0;k<count;k++){
+            int pos=8+k*stride;
+            int freq=BitConverter.ToInt32(data,pos+92)/1000;
+            if(freq<5160 || freq>5885 || freq%5!=0) continue;
+            int len=BitConverter.ToInt32(data,pos);
+            if(len<1 || len>32) continue;
+            string name=Encoding.UTF8.GetString(data,pos+4,len);
+            switch(name.ToLowerInvariant()) {
+              case "@@LOWER_SSID_LOWER@@": case "@@UPPER_SSID_LOWER@@": case "@@COMPARISON_SSID_LOWER@@":
+              case "@@ADDITIONAL_SSID_LOWER@@": case "@@ADDITIONAL_MLO_SSID_LOWER@@": case "@@PRODUCTION_SSID_LOWER@@": break;
+              default: continue;
+            }
+            Row row=new Row();
+            row.Name=name; row.Channel=(freq-5000)/5;
+            row.Mac=BitConverter.ToString(data,pos+40,6).Replace('-',':');
+            row.Signal=BitConverter.ToInt32(data,pos+56);
+            row.Seen=BitConverter.ToInt64(data,pos+80);
+            int off=BitConverter.ToInt32(data,pos+352), size=BitConverter.ToInt32(data,pos+356);
+            row.Width="";
+            if(off>=360 && size>0 && size<=65535 && (long)pos+off+size<=data.Length) {
+                byte[] ies=new byte[size]; Array.Copy(data,pos+off,ies,0,size);
+                row.Width=Width(ies,row.Channel);
+            }
+            rows.Add(row);
+        }
+        return rows;
+    }
+    public static List<Row> Scan() {
+        IntPtr h,p; int ver;
+        Check(WlanOpenHandle(2,Z,out ver,out h));
+        try {
+            Check(WlanEnumInterfaces(h,Z,out p));
+            List<Guid> ids=new List<Guid>();
+            int error=0;
+            try {
+                int n=Marshal.ReadInt32(p);
+                for(int i=0;i<n;i++){
+                    Guid id=(Guid)Marshal.PtrToStructure(IntPtr.Add(p,8+532*i),typeof(Guid));
+                    int rc=WlanScan(h,ref id,Z,Z,Z);
+                    if(rc==0) ids.Add(id); else error=rc;
+                }
+            } finally { WlanFreeMemory(p); }
+            if(ids.Count==0){Check(error);throw new Exception("No active Wi-Fi adapter.");}
+            System.Threading.Thread.Sleep(4500);
+            List<Row> rows=new List<Row>();
+            foreach(Guid item in ids) {
+                Guid id=item;
+                Check(WlanGetNetworkBssList(h,ref id,Z,3,0,Z,out p));
+                try {
+                    int size=Marshal.ReadInt32(p);
+                    if(size<8 || size>67108864) throw new Exception("Invalid WLAN list size.");
+                    byte[] bytes=new byte[size]; Marshal.Copy(p,bytes,0,size);
+                    rows.AddRange(Decode(bytes));
+                } finally { WlanFreeMemory(p); }
+            }
+            return rows;
+        } finally { WlanCloseHandle(h,Z); }
+    }
+}
+}
+"@
+}
+
+$known=@{}
+$last=@{}
+$stamp=@{}
+$missing=@{}
+function Convert-Scan($rows,$now) {
+    $best=@{}
+    foreach($r in $rows) {
+        $id=$r.Mac
+        if (!$best.ContainsKey($id) -or $r.Seen -gt $best[$id].Seen) { $best[$id]=$r }
+        $known[$id]=$r.Name
+    }
+    foreach($id in @($known.Keys | Sort-Object)) {
+        $r=$best[$id]
+        $quality='missed'; $signal=$null; $channel=$null; $width=''; $seen=''
+        $event=''; $previous=$last[$id]; $current=''
+        if ($r) {
+            $quality='stale'
+            if ($r.Seen -gt 0 -and $r.Seen -lt [datetime]::MaxValue.ToFileTimeUtc()) {
+                $dt=[datetime]::FromFileTimeUtc($r.Seen)
+                $seen=$dt.ToLocalTime().ToString('yyyy-MM-ddTHH:mm:sszzz')
+                $age=($now.UtcDateTime-$dt).TotalSeconds
+                if ($age -ge -2 -and $age -le 25 -and $r.Seen -gt $stamp[$id]) {
+                    $stamp[$id]=$r.Seen; $signal=$r.Signal; $channel=$r.Channel; $width=$r.Width
+                    $quality=if($width){'fresh'}else{'unknown_width'}
+                }
+            } else { $quality='unknown_time' }
+        }
+        $gap=[int]$missing[$id]
+        if($quality -eq 'fresh'){
+            $current="$channel/$width"
+            if(!$previous){ $event='baseline' }
+            elseif($current -ne $previous) {
+                $oldWidth=$previous.Split('/')[1]
+                if ($oldWidth -eq '160' -and $width -eq '80'){ $event='160_to_80' }
+                elseif ($oldWidth -eq '80' -and $width -eq '160'){ $event='80_to_160' }
+                elseif ($oldWidth -eq $width){ $event='primary_changed' }
+                else { $event='width_changed' }
+            } elseif ($gap -gt 0) { $event='seen_again' }
+            $last[$id]=$current; $missing[$id]=0
+        } else {
+            if($gap -eq 0){ $event='observation_gap' }
+            $missing[$id]=$gap+1
+        }
+        [pscustomobject][ordered]@{
+            timestamp=$now.ToString('yyyy-MM-ddTHH:mm:sszzz'); ssid=$known[$id]; bssid=$id
+            primary=$channel; width_mhz=$width; rssi_dbm=$signal; quality=$quality
+            last_seen=$seen; event=$event; previous=$previous; current=$current; prior_gap_scans=$gap
+        }
+    }
+}
+if ($SelfTest) {
+    $t=[DateTimeOffset]::Now
+    $blob=New-Object byte[] 373
+    $blob[4]=1; $blob[8]=@@COMPARISON_SSID_LEN@@
+    [Text.Encoding]::ASCII.GetBytes('@@COMPARISON_SSID@@').CopyTo($blob,12)
+    [BitConverter]::GetBytes([int]5220000).CopyTo($blob,100)
+    [BitConverter]::GetBytes([int]360).CopyTo($blob,360)
+    $blob[364]=5
+    ([byte[]](192,3,1,42,50)).CopyTo($blob,368)
+    $r=[AsusDfs.Scanner]::Decode($blob)[0]
+    if ($r.Channel -ne 44 -or $r.Width -ne '160') {throw 'BSS decode failed'}
+    foreach($case in @('58,50,160','106,114,160','42,0,80','42,155,80+80')) {
+        $a,$b,$w=$case.Split(',')
+        if([AsusDfs.Scanner]::Width([byte[]](192,3,1,$a,$b),([int]$a+2)) -ne $w){throw $case}
+    }
+    if([AsusDfs.Scanner]::Width([byte[]](192,5,1,42),44)){throw 'Bad length accepted'}
+    $r.Seen=$t.UtcDateTime.ToFileTimeUtc()
+    $events=@((Convert-Scan @($r) $t).event)
+    $events+=(Convert-Scan @($r) $t).event
+    $events+=(Convert-Scan @() $t).event
+    foreach($w in '80','160','160') {
+        $t=$t.AddSeconds(30); $r.Seen=$t.UtcDateTime.ToFileTimeUtc()
+        if($events.Count -eq 5){$r.Channel=36}
+        $r.Width=$w
+        $events+=(Convert-Scan @($r) $t).event
+    }
+    if(($events -join ',') -ne 'baseline,observation_gap,,160_to_80,80_to_160,primary_changed'){throw ($events -join ',')}
+    Write-Host 'PASS: BSS decode, 80/160, 80+80, malformed data, stale/missing, fallback, recovery, channel change.'
+    return
+}
+if ($Install) {
+    $job=Get-MonitorTask
+    if ($job) { Write-Host 'Already installed. Use -Status or -Uninstall first.'; return }
+    $preview=@(Convert-Scan ([AsusDfs.Scanner]::Scan()) ([DateTimeOffset]::Now))
+    $preview | Format-Table ssid,bssid,primary,width_mhz,rssi_dbm,quality
+    if (!($preview | Where-Object { $_.quality -eq 'fresh' -and $_.ssid -like '@@INSTALL_PREFIX@@*' })) {
+        throw 'No fresh 5 GHz width for a configured network. Check Wi-Fi reception and Windows Location permissions. Task not installed.'
+    }
+    New-Item -ItemType Directory -Path $homeDir -Force | Out-Null
+    if ($PSCommandPath -ne $dest) {
+        if ((Test-Path -LiteralPath $dest) -and (Get-FileHash $dest).Hash -ne (Get-FileHash $PSCommandPath).Hash) {throw "Different file at $dest. Move it first."}
+        Copy-Item -LiteralPath $PSCommandPath -Destination $dest -Force
+    }
+    $action=New-ScheduledTaskAction -Execute $engine -Argument $arguments
+    $trigger=New-ScheduledTaskTrigger -AtLogOn -User $user.Name
+    $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
+    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    $before=[datetime]::UtcNow
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null
+    Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+    $path=Join-Path $homeDir 'samples.csv'
+    for ($i=0;$i -lt 25;$i++) {
+        Start-Sleep 1
+        if ((Test-Path $path) -and (Get-Item $path).LastWriteTimeUtc -ge $before) {
+            Write-Host "Logging every 30 seconds to $homeDir"
+            return
+        }
+    }
+    throw 'Task registered, no samples confirmed. Use -Status and check Task Scheduler.'
+}
+if (!$Run) {
+    Convert-Scan ([AsusDfs.Scanner]::Scan()) ([DateTimeOffset]::Now) | Format-Table ssid,bssid,primary,width_mhz,rssi_dbm,quality
+    return
+}
+while($true) {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    try {
+        $batch=@(Convert-Scan ([AsusDfs.Scanner]::Scan()) ([DateTimeOffset]::Now))
+        if (!$batch.Count) { throw 'No matching 5 GHz radios found.' }
+        $batch | Export-Csv (Join-Path $homeDir 'samples.csv') -NoTypeInformation -Append -Encoding UTF8
+        $changed=@($batch | Where-Object event)
+        if($changed.Count){$changed | Export-Csv (Join-Path $homeDir 'changes.csv') -NoTypeInformation -Append -Encoding UTF8}
+    } catch {
+        Add-Content (Join-Path $homeDir 'errors.log') ("{0:o} {1}" -f [DateTimeOffset]::Now,$_.Exception.Message)
+    }
+    Start-Sleep -Milliseconds ([Math]::Max(1000,30000-[int]$timer.ElapsedMilliseconds))
+}
+
