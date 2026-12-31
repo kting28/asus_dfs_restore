@@ -22,7 +22,7 @@ followed by the same verified chanspec does not establish an outage. Compare
 the native events with actual chanspec changes and timestamped radar syslog
 records. `radar_status` can retain an older detection and pulse arrays.
 
-## Restart, upgrade and rollback
+## Restart and upgrade
 
 Check status first. For an upgrade, render the reviewed source, run selftest
 while all configured radios are enabled, stop the current worker, and only start the
@@ -31,9 +31,9 @@ resets cooldown on startup; reinstalling isn't a method to skip waiting.
 Do not delete a lock for a running or unverified process. Reboot is not a
 normal recovery procedure and requires explicit operator intervention.
 
-If rolling back to a legacy WSL mover, stop native first. WSL recovery lives
-in `~/.local/bin/asus-dfs-legacy-recover` and its own user cron entries. The independent
-logger uses `~/.local/bin/asus-dfs-monitor`, so it can remain enabled separately.
+## WSL monitoring
+
+The independent logger uses `~/.local/bin/asus-dfs-monitor`.
 Its installer adds two marked entries each minute, offset by 30 seconds.
 To uninstall just the logger cron entries, review `crontab -l` and remove
 the two entries ending in `# asus-dfs-monitor-30s` with `crontab -e`. Logs remain.

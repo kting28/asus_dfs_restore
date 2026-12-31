@@ -14,10 +14,6 @@ check|selftest|start)
     lab=$D/test-$$
     /bin/sh -n "$0" || exit 1
     if [ "$(id -u)" = 0 ]; then echo 'Run as your regular WSL user.'; exit 1; fi
-    if [ "$1" = start ] && [ -e "$HOME/.local/state/asus-dfs-legacy-recover/enabled" ]; then
-        echo 'Disable the WSL mover first with ~/.local/bin/asus-dfs-legacy-recover --disable' >&2
-        exit 1
-    fi
     ssh_router "set -e
         PATH=/bin:/sbin:/usr/bin:/usr/sbin
         export PATH

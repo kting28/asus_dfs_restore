@@ -13,13 +13,14 @@ class ConfigurationTests(unittest.TestCase):
     def setUp(self):
         self.profile = json.loads((ROOT / "site.example.json").read_text())
 
-    def test_example_renders_all_five(self):
+    def test_example_renders_current_scripts(self):
         rendered = render(self.profile)
-        self.assertEqual(len(rendered), 5)
+        self.assertEqual(set(rendered), {
+            "asus-dfs-restore.sh", "asus-dfs-monitor.sh", "asus-dfs-wifi.ps1",
+        })
         self.assertTrue(all(b"@@ROUTER_" not in item for item in rendered.values()))
         self.assertIn(b"admin@192.0.2.10", rendered["asus-dfs-restore.sh"])
         self.assertIn(b"02:00:00:00:00:10", rendered["asus-dfs-restore.sh"])
-        self.assertIn(b"'00:11','00:10'", rendered["asus-dfs-legacy-dual.sh"])
         self.assertIn(b'{ "test_5G-1", "test_5G-2" };', rendered["asus-dfs-wifi.ps1"])
 
     def test_reject_shell_injection(self):
@@ -32,6 +33,13 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             values(self.profile)
 
+    def test_two_radios_can_use_different_bssid_prefixes_and_ssids(self):
+        self.profile["upper_bssid"] = "06:00:00:00:00:11"
+        self.profile["upper_ssid"] = "upstairs"
+        rendered = render(self.profile)
+        self.assertIn(b"06:00:00:00:00:11", rendered["asus-dfs-restore.sh"])
+        self.assertIn(b'{ "test_5G-1", "upstairs" };', rendered["asus-dfs-wifi.ps1"])
+
     def test_single_radio_profiles(self):
         for band, disabled, interface in (
             ("lower", "upper", "eth7"),
@@ -43,7 +51,6 @@ class ConfigurationTests(unittest.TestCase):
                 profile[f"{disabled}_bssid"] = ""
                 del profile[f"{disabled}_ssid"]
                 rendered = render(profile)
-                self.assertEqual(len(rendered), 5)
                 self.assertIn(f"radios='{interface}'".encode(), rendered["asus-dfs-restore.sh"])
                 self.assertIn(f"for radio in {interface};".encode(), rendered["asus-dfs-monitor.sh"])
                 self.assertIn(b'{ "test" };', rendered["asus-dfs-wifi.ps1"])

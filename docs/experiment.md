@@ -26,8 +26,8 @@ configuration, not all ASUS devices.
 | --- | --- |
 | Dec 25 22:06:24 | Both radios reported FCC-1 and fell to 48/80 and 161/80. |
 | Dec 26 08:46–08:47 | Manual driver-managed move restored eth8 to 100/160; stock had remained at 80 MHz overnight. |
-| Dec 27 20:09:56 | eth8 reported FCC-5, fell from 104/160 to 161/80. Early WSL guard bug prevented first dispatch; corrected retry verified ISM at 21:24:01. |
-| Dec 27 21:51 | Both radios fell to 80; dual WSL worker verified restoration at 22:28:36 and 22:31:33. |
+| Dec 27 20:09:56 | eth8 reported FCC-5 and fell from 104/160 to 161/80. A dispatch guard bug prevented the first request. A corrected retry verified ISM at 21:24:01. |
+| Dec 27 21:51 | Both radios fell to 80 MHz. Restoration was verified at 22:28:36 and 22:31:33. |
 | Dec 28 06:50:03–05 | Both radios reported FCC-1. Native restored eth8 at 07:26:47 and eth7 at 07:29:49 after cooldown, both first attempts. |
 | Dec 28 10:00 | Native v1.5.1 deployed with SSID-independent identity and robust stop handling. |
 | Dec 30 12:42:29 | eth8 reported FCC-5; eth7 stayed 60/160. |

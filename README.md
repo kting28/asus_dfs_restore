@@ -42,7 +42,6 @@ It waits for safe conditions, then asks the router's own driver to restore
 | `scripts/asus-dfs-restore.sh.in` | Current native recovery worker and SSH launcher |
 | `scripts/asus-dfs-monitor.sh.in` | Independent read-only WSL logger |
 | `scripts/asus-dfs-wifi.ps1.in` | Windows WLAN observations and change logging |
-| `legacy/` | Historical WSL recovery versions, not for concurrent use |
 | `configure.py` | Render exact deployment scripts using a private profile |
 | `site.example.json` | Example configuration using non-production identifiers |
 | `docs/` | Design, operations and evidence |
@@ -86,11 +85,8 @@ GT-AXE16000. For one-radio recovery, leave the other radio's BSSID and SSID
 blank or omit them. At least one BSSID is required. Set `install_prefix` to a
 prefix of a configured radio's SSID.
 
-This first release intentionally preserves the tested radio mappings and
-channel blocks. It is not a universal ASUS installer. The legacy dual mover
-requires both radios, matching first four BSSID octets, and a shared SSID
-prefix with distinct underscore-delimited suffixes. Use the native worker
-for single-radio recovery.
+The supported interface mappings and channel blocks are specific to the
+tested GT-AXE16000 setup.
 The native worker identifies radios by interface mapping and BSSID. The
 Windows scanner uses the configured radio SSIDs and supports simple ASCII
 network names. If you have no extra networks to monitor, leave
@@ -100,11 +96,7 @@ networks and continues to monitor the configured radios.
 
 ## Native recovery (recommended)
 
-If the legacy WSL recovery mover is installed, **disable it before starting
-the native worker**. The independent read-only logger can remain running.
-
 ```sh
-~/.local/bin/asus-dfs-legacy-recover --disable   # only if installed
 sh local/asus-dfs-restore.sh check
 sh local/asus-dfs-restore.sh selftest
 sh local/asus-dfs-restore.sh start

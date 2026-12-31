@@ -43,7 +43,7 @@ files and rotated event logs. It survives SSH disconnect but not router reboot.
 
 Only the installed production worker issues a real move. The self-test
 exercises simulated requests and a separate isolated, no-move test worker
-with live read-only probes. Do not launch the legacy WSL mover simultaneously.
+with live read-only probes.
 
 ## Operational limitations
 

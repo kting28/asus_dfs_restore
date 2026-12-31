@@ -10,8 +10,6 @@ FILES = (
     "scripts/asus-dfs-restore.sh.in",
     "scripts/asus-dfs-monitor.sh.in",
     "scripts/asus-dfs-wifi.ps1.in",
-    "legacy/asus-dfs-legacy-dual.sh.in",
-    "legacy/asus-dfs-legacy-recover.sh.in",
 )
 TOKEN = re.compile(r"@@([A-Z_]+)@@")
 BSSID_PATTERN = r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
@@ -58,16 +56,8 @@ def values(profile):
     if not radios:
         raise ValueError("Configure at least one radio BSSID")
 
-    low = p["lower_ssid"].rsplit("_", 1)
-    high = p["upper_ssid"].rsplit("_", 1)
-    if len(radios) == 2:
-        if p["lower_bssid"] == p["upper_bssid"]:
-            raise ValueError("Radio BSSIDs must be different")
-        # Preserve the legacy dual script's original suffix substitution logic.
-        if p["lower_bssid"][:12] != p["upper_bssid"][:12]:
-            raise ValueError("Legacy mover requires matching first four BSSID octets")
-        if len(low) != 2 or len(high) != 2 or low[0] != high[0] or low[1] == high[1]:
-            raise ValueError("Legacy mover requires SSIDs with shared prefix and distinct _suffixes")
+    if p["lower_bssid"] == p["upper_bssid"]:
+        raise ValueError("Radio BSSIDs must be different")
     if not any(ssid.lower().startswith(p["install_prefix"].lower()) for ssid in radio_ssids):
         raise ValueError("Windows installer prefix must match a monitored SSID")
     result = {key.upper(): str(value) for key, value in p.items()}
@@ -75,10 +65,6 @@ def values(profile):
     result.update(
         RADIOS=" ".join(radios),
         RADAR_FILTER=f"{radios[0]}: Radar detected" if len(radios) == 1 else "Radar detected",
-        LOWER_SUFFIX=p["lower_bssid"][-5:],
-        UPPER_SUFFIX=p["upper_bssid"][-5:],
-        LOWER_SSID_SUFFIX=low[-1],
-        UPPER_SSID_SUFFIX=high[-1],
         MONITORED_SSIDS=", ".join(f'"{ssid}"' for ssid in monitored_ssids),
         SELFTEST_SSID=radio_ssids[0],
     )
@@ -117,7 +103,7 @@ def main():
         if args.check:
             if differences:
                 parser.exit(1, "Missing or different: " + ", ".join(differences) + "\n")
-            print("All five generated scripts match.")
+            print("All generated scripts match.")
             return
         if not args.force:
             changed = [name for name in differences if (local / name).exists()]
