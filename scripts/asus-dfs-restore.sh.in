@@ -5,6 +5,7 @@ set -u
 umask 077
 D=/tmp/asus-dfs-restore
 F=$D/worker.sh
+radios='@@RADIOS@@'
 ssh_router() {
     ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 -p @@ROUTER_PORT@@ @@ROUTER_USER@@@@@ROUTER_HOST@@ "$@"
 }
@@ -73,7 +74,7 @@ check|selftest|start)
             /bin/busybox sh $lab/worker.sh halt || exit 1
             test ! -d lock || exit 1
             test -s heartbeat || exit 1
-            test -s eth7.state && test -s eth8.state || exit 1
+            for dev in $radios; do test -s \"\$dev.state\" || exit 1; done
             test \"\$(cat cycles)\" -ge 2 || exit 1
             if grep -q 'probe failed' events; then cat events; exit 1; fi
             if [ -s console ]; then cat console; exit 1; fi
@@ -103,6 +104,8 @@ esac
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 syslog=/tmp/syslog.log
+lower_mac='@@LOWER_BSSID@@'
+upper_mac='@@UPPER_BSSID@@'
 labmode=0
 case "$0" in
     /tmp/asus-dfs-restore/test-*/worker.sh) D=${0%/*}; F=$0; labmode=1 ;;
@@ -138,10 +141,11 @@ alive() {
 radio() {
     i=$1
     case "$i" in
-      eth7) unit=wl0; mac=@@LOWER_BSSID@@; block='36 40 44 48 52 56 60 64'; fall='36 40 44 48' ;;
-      eth8) unit=wl1; mac=@@UPPER_BSSID@@; block='100 104 108 112 116 120 124 128'; fall='149 153 157 161' ;;
+      eth7) unit=wl0; mac=$lower_mac; block='36 40 44 48 52 56 60 64'; fall='36 40 44 48' ;;
+      eth8) unit=wl1; mac=$upper_mac; block='100 104 108 112 116 120 124 128'; fall='149 153 157 161' ;;
       *) return 1 ;;
     esac
+    [ -n "$mac" ]
 }
 valid() {
     for ch in $block; do [ "$1" = "$ch/160" ] && return 0; done
@@ -254,7 +258,7 @@ fail() { echo "FAIL $*" >&2; exit 1; }
 case "$1" in
 simulate)
     [ "$labmode" = 1 ] || exit 1
-    for dev in eth7 eth8; do
+    for dev in $radios; do
         radio "$dev"
         snapshot || fail "$dev live snapshot"
         [ "$kind" != disabled ] || fail "$dev disabled"
@@ -263,6 +267,15 @@ simulate)
     done
     # Run the production parser and tick logic with canned driver replies.
     # These functions exist only in this short-lived test process.
+    lower_mac=02:00:00:00:00:10
+    upper_mac=02:00:00:00:00:11
+    nvram() {
+        case "$1:$2" in
+            get:wl0_ifname) echo eth7 ;;
+            get:wl1_ifname) echo eth8 ;;
+            *) return 1 ;;
+        esac
+    }
     syslog=$D/mock.log
     : > "$syslog"
     : > "$D/calls"
@@ -374,6 +387,7 @@ eth8 104/160' ] || fail 'last verified primary'
     grep -q 'waiting for ASUS' "$D/eth7.status" || fail 'missing primary guard'
     [ ! -s "$D/calls" ] || fail 'unexpected default primary'
     echo 'PASS no primary available, no move requested'
+    rm -f "$D/eth7.state" "$D/eth8.state" "$D/eth7.status" "$D/eth8.status"
     rm -f "$D/mock.log" "$D/calls" "$D/events" "$D/events.old"
     echo 'PASS simulated rejection, backoff, new radar and log rotation'
     ;;
@@ -385,13 +399,13 @@ probe)
     strings "/proc/$$/cmdline" | grep -Fxq "$0" || {
         echo 'Process identity check failed' >&2; exit 1
     }
-    for dev in eth7 eth8; do
+    for dev in $radios; do
         radio "$dev"
         snapshot || { echo "$dev probe failed: check identity, syslog and wl output"; exit 1; }
         echo "$dev $spec $kind"
         if [ "$kind" != disabled ]; then active=1; fi
     done
-    if [ "$active" = 0 ]; then echo 'Both radios down. Retry when ready.'; exit 1; fi
+    if [ "$active" = 0 ]; then echo 'All configured radios are down. Retry when ready.'; exit 1; fi
     echo ASUS_DFS_PROBE_OK
     ;;
 worker)
@@ -405,12 +419,11 @@ worker)
     cycles=0
     while [ ! -f "$D/stop" ]; do
         hold=0
-        for dev in eth7 eth8; do
+        for dev in $radios; do
             radio "$dev"
             if ! snapshot || [ "$kind" = busy ]; then hold=1; fi
         done
-        tick eth7
-        tick eth8
+        for dev in $radios; do tick "$dev"; done
         clock > "$D/heartbeat"
         if [ "$labmode" = 1 ]; then
             cycles=$((cycles+1))
@@ -432,7 +445,7 @@ report)
         echo "Last poll ${age}s ago"
         if [ "$age" -gt 120 ]; then echo 'WARNING: polling stale'; fi
     fi
-    for dev in eth7 eth8; do
+    for dev in $radios; do
         if [ -f "$D/$dev.status" ]; then cat "$D/$dev.status"; fi
     done
     tail -12 "$D/events"

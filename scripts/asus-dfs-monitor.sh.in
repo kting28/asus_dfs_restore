@@ -22,14 +22,14 @@ case "${1:-}" in
 esac
 if ! timeout 28s ssh -T -n -o BatchMode=yes -o StrictHostKeyChecking=yes \
     -o ConnectTimeout=6 -o ConnectionAttempts=1 -p @@ROUTER_PORT@@ @@ROUTER_USER@@@@@ROUTER_HOST@@ '
-  for radio in eth7 eth8; do
+  for radio in @@RADIOS@@; do
     echo "@@ $radio"
     wl -i "$radio" status | grep -E "Channel:|Chanspec:|Primary channel:|Channel Utilization"
     wl -i "$radio" dfs_status
     wl -i "$radio" radar_status
   done
   echo "@@ log"
-  grep -i "Radar detected" /tmp/syslog.log | tail -20
+  grep -i "@@RADAR_FILTER@@" /tmp/syslog.log | tail -20
 ' >"$tmp/data" 2>"$tmp/error"; then
     { date -Is; cat "$tmp/error"; echo "SSH failed or timed out"; } | tee -a "$dir/errors.log" >&2
     exit 1
@@ -50,7 +50,7 @@ def append(name, header, rows):
 parts = re.split(r"(?m)^@@ (eth7|eth8|log)\s*$",raw)
 blocks = dict(zip(parts[1::2],parts[2::2]))
 rows, changes = [], []
-for radio in ("eth7","eth8"):
+for radio in "@@RADIOS@@".split():
     b = blocks.get(radio,"")
     def get(p):
         m = re.search(p,b,re.M)

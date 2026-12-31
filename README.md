@@ -78,16 +78,25 @@ or raw monitoring logs. The renderer only prepares files; it never contacts
 the router. Update templates in Git, then regenerate with `--force` only after
 reviewing changes to local scripts.
 
+### One or two radios
+
+Fill in the BSSID and SSID for each radio you want to recover. The lower radio
+is `eth7` (`wl0`) and the upper radio is `eth8` (`wl1`) on the tested
+GT-AXE16000. For one-radio recovery, leave the other radio's BSSID and SSID
+blank or omit them. At least one BSSID is required. Set `install_prefix` to a
+prefix of a configured radio's SSID.
+
 This first release intentionally preserves the tested radio mappings and
 channel blocks. It is not a universal ASUS installer. The legacy dual mover
-also requires both MAC addresses to share their first four octets and the
-legacy SSIDs to share a prefix with distinct underscore-delimited suffixes.
+requires both radios, matching first four BSSID octets, and a shared SSID
+prefix with distinct underscore-delimited suffixes. Use the native worker
+for single-radio recovery.
 The native worker identifies radios by interface mapping and BSSID. The
-Windows scanner uses the two configured radio SSIDs and supports simple ASCII
+Windows scanner uses the configured radio SSIDs and supports simple ASCII
 network names. If you have no extra networks to monitor, leave
 `comparison_ssid`, `additional_ssid`, `additional_mlo_ssid`, and
 `production_ssid` as empty strings or omit them. The scanner skips those
-networks and continues to monitor the two configured radios.
+networks and continues to monitor the configured radios.
 
 ## Native recovery (recommended)
 
@@ -103,8 +112,8 @@ sh local/asus-dfs-restore.sh status
 ```
 
 Use `status` to check an existing worker. When upgrading, run `selftest`,
-then `stop`, then `start` and verify health. Both test radios must be enabled
-for the complete self-test.
+then `stop`, then `start` and verify health. Each configured radio must be
+enabled for the complete self-test.
 
 After a router reboot, RAM-only state is lost. When Wi-Fi and SSH are ready,
 run `sh local/asus-dfs-restore.sh start` again. No permanent boot hook is installed.
@@ -113,7 +122,7 @@ accepted by the driver can finish.
 
 ### How the router worker restores 160 MHz
 
-![Router worker flow. Poll both radios, confirm an 80 MHz fallback, wait for a safe recovery window, and request 160 MHz from the driver. Later polls verify restoration or wait before retrying.](docs/worker-flow.svg)
+![Router worker flow. Poll the configured radios, confirm an 80 MHz fallback, wait for a safe recovery window, and request 160 MHz from the driver. Later polls verify restoration or wait before retrying.](docs/worker-flow.svg)
 
 The worker waits at least 35 minutes on fallback. It uses a valid 160 MHz
 primary from the router's automatic channel selection logs or the last

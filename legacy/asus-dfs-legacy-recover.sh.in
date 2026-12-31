@@ -187,6 +187,8 @@ def main():
     root.mkdir(parents=True,exist_ok=True)
     lock=(root/'lock').open('a')
     op=sys.argv[2] if len(sys.argv)==3 else '--help'
+    if op in ('--tick', '--check', '--install', '--enable') and not '@@UPPER_BSSID@@':
+        sys.exit('This legacy mover requires the upper radio BSSID. Use the native worker for the lower radio.')
     try: fcntl.flock(lock,fcntl.LOCK_EX | (fcntl.LOCK_NB if op=='--tick' else 0))
     except BlockingIOError: return
     if op=='--tick':

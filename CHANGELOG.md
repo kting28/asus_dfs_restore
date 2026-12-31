@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Support native DFS recovery for one or two configured 5 GHz radios.
+
 ## Native v1.5.1 — initial repository import
 
 - Preserve the December 28 deployed worker logic and all five original scripts.

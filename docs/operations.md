@@ -8,7 +8,8 @@ tail -15 ~/.local/state/asus-dfs-monitor/changes.csv
 tail -40 ~/.local/state/asus-dfs-monitor/events.log
 ```
 
-Use the SSH target and port from your private profile when reading the router:
+Use the SSH target and port from your private profile when reading the router.
+For a single-radio profile, use the commands for its configured interface.
 
 ```sh
 ssh -p PORT USER@HOST 'date; tail -40 /tmp/asus-dfs-restore/events;
@@ -24,7 +25,7 @@ records. `radar_status` can retain an older detection and pulse arrays.
 ## Restart, upgrade and rollback
 
 Check status first. For an upgrade, render the reviewed source, run selftest
-while both radios are enabled, stop the current worker, and only start the
+while all configured radios are enabled, stop the current worker, and only start the
 new one after stop succeeds. Check status after one minute. The worker
 resets cooldown on startup; reinstalling isn't a method to skip waiting.
 Do not delete a lock for a running or unverified process. Reboot is not a

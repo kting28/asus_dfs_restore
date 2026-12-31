@@ -32,6 +32,29 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             values(self.profile)
 
+    def test_single_radio_profiles(self):
+        for band, disabled, interface in (
+            ("lower", "upper", "eth7"),
+            ("upper", "lower", "eth8"),
+        ):
+            with self.subTest(band=band):
+                profile = dict(self.profile)
+                profile[f"{band}_ssid"] = "test"
+                profile[f"{disabled}_bssid"] = ""
+                del profile[f"{disabled}_ssid"]
+                rendered = render(profile)
+                self.assertEqual(len(rendered), 5)
+                self.assertIn(f"radios='{interface}'".encode(), rendered["asus-dfs-restore.sh"])
+                self.assertIn(f"for radio in {interface};".encode(), rendered["asus-dfs-monitor.sh"])
+                self.assertIn(b'{ "test" };', rendered["asus-dfs-wifi.ps1"])
+                self.assertIn(b"GetBytes('test')", rendered["asus-dfs-wifi.ps1"])
+
+    def test_no_radios_rejected(self):
+        self.profile["lower_bssid"] = ""
+        del self.profile["upper_bssid"]
+        with self.assertRaisesRegex(ValueError, "at least one radio"):
+            values(self.profile)
+
     def test_optional_monitor_ssids_can_be_omitted(self):
         for key in OPTIONAL_MONITOR_SSIDS:
             del self.profile[key]

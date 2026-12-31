@@ -23,7 +23,7 @@ memory utility on the tested firmware. The worker uses a private directory
 `/tmp/asus-dfs-restore`, a single-process lock, exit cleanup, heartbeat, state
 files and rotated event logs. It survives SSH disconnect but not router reboot.
 
-1. Poll both radios approximately every 30 seconds, verify interface mapping
+1. Poll the configured radios approximately every 30 seconds, verify interface mapping
    and the configured BSSID, and ignore a disabled radio. Never use the
    displayed SSID as the native identity guard.
 2. Recognize a verified 160 MHz operating state only when the driver reports
@@ -34,7 +34,7 @@ files and rotated event logs. It survives SSH disconnect but not router reboot.
    using router monotonic uptime. Select an in-block 160 MHz primary from
    subsequent ACS timer logs or the last verified 160 MHz primary. No
    hardcoded default primary if neither exists.
-5. Recheck live conditions just before dispatch. Temporarily hold if either
+5. Recheck live conditions just before dispatch. Temporarily hold if a configured
    radio is busy, and separate requests by at least 180 seconds. Ask the
    driver for `wl -i INTERFACE dfs_ap_move PRIMARY/160`, which performs CAC
    and the channel move. An accepted request is not proof of restoration.

@@ -211,7 +211,7 @@ function Convert-Scan($rows,$now) {
 if ($SelfTest) {
     $t=[DateTimeOffset]::Now
     $blob=New-Object byte[] 373
-    $ssid=[Text.Encoding]::ASCII.GetBytes('@@LOWER_SSID@@')
+    $ssid=[Text.Encoding]::ASCII.GetBytes('@@SELFTEST_SSID@@')
     $blob[4]=1; $blob[8]=$ssid.Length
     $ssid.CopyTo($blob,12)
     [BitConverter]::GetBytes([int]5220000).CopyTo($blob,100)
