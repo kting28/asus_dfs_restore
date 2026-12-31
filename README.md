@@ -2,13 +2,25 @@
 
 Conservative recovery of 160 MHz 5 GHz operation after a DFS-triggered fallback
 to 80 MHz on an ASUS GT-AXE16000 running stock ASUSWRT in access-point mode.
-The tested native worker runs in router RAM, without custom firmware, reboot
-hooks, NVRAM writes or a continuously connected computer.
+The tested native worker runs in router RAM without reboot hooks, NVRAM
+writes or a continuously connected computer.
 
 **Status:** experimental, hardware-specific. Native v1.5.1 is deployed and has
 completed real automatic restorations. Client-side outage duration has not yet
 been measured. This is not a DFS bypass: all channel clearance remains with the
 router's regulatory-compliant driver.
+
+## Why this exists
+
+After a DFS-triggered fallback, our GT-AXE16000 in access-point mode stayed
+at 80 MHz overnight in one trial. In our tests, ASUSWRT logged 160 MHz channel
+candidates while the radio was still operating at 80 MHz. We suspect that
+automatic DFS reentry is unreliable on the tested firmware and configuration.
+See the [experiment record](docs/experiment.md#initial-problem).
+
+Several DFS recovery approaches exist. ASUS DFS Restore works with stock
+ASUSWRT and requires no custom firmware. It waits for safe conditions, then
+asks the router's own driver to restore 160 MHz.
 
 ## Repository layout
 
