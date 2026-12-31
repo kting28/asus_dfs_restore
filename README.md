@@ -18,9 +18,22 @@ candidates while the radio was still operating at 80 MHz. We suspect that
 automatic DFS reentry is unreliable on the tested firmware and configuration.
 See the [experiment record](docs/experiment.md#initial-problem).
 
-Several DFS recovery approaches exist. ASUS DFS Restore works with stock
-ASUSWRT and requires no custom firmware. It waits for safe conditions, then
-asks the router's own driver to restore 160 MHz.
+ASUS DFS Restore works with stock ASUSWRT and requires no custom firmware.
+It waits for safe conditions, then asks the router's own driver to restore
+160 MHz.
+
+### Related tools we consulted
+
+- **Hindsight160**, its predecessor **`fix_160A`**, and **`sticky_160`**
+  request background channel clearance for 160 MHz recovery.
+  [Development thread](https://www.snbforums.com/threads/script-160mhz-channel-recovery-for-wifi-6-only-routers.96964/)
+- **Squall Leonhart's Hindsight160 variant** uses the DFS cooldown to time
+  recovery attempts. [Community changes](https://www.snbforums.com/threads/script-160mhz-channel-recovery-for-wifi-6-only-routers.96964/page-4)
+- **ChannelHog** checks 5 GHz bandwidth daily and restarts the radio if it
+  detects a drop below 160 MHz. [Source repository](https://github.com/Adamm00/ChannelHog)
+- **ZW-DFS 1.0.3** is an Asuswrt-Merlin add-on that uses background CAC
+  to move from a non-DFS channel onto an 80 MHz DFS channel.
+  [Source repository](https://github.com/iggenio/ZW-DFS) · [Release discussion](https://www.snbforums.com/threads/release-zw-dfs-1-0-3-zero-wait-dfs-for-asuswrt-merlin-no-more-clients-stuck-on-2-4-ghz-with-smart-connect-after-a-reboot.98229/)
 
 ## Repository layout
 
