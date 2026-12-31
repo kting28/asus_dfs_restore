@@ -132,4 +132,6 @@ Measure packet loss, association changes and gateway/Internet reachability durin
 real DFS fallback and recovery. Expand configuration and test coverage without
 weakening driver checks. Keep changes to the production AP out of scope.
 
-No license has been selected yet.
+## License
+
+[Zero-Clause BSD (0BSD)](LICENSE)
