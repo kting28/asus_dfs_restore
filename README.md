@@ -71,6 +71,33 @@ run `sh local/asus-dfs-restore.sh start` again. No permanent boot hook is instal
 Use `sh local/asus-dfs-restore.sh stop` to stop new requests. A CAC already
 accepted by the driver can finish.
 
+### How the router worker restores 160 MHz
+
+```mermaid
+flowchart TD
+    Start["Start worker on the router"] --> Poll["Poll both 5 GHz radios"]
+    Poll --> Identity{"Radio enabled and interface<br/>and BSSID verified?"}
+    Identity -->|No| Next["Continue polling about every 30 seconds"]
+    Identity -->|Yes| Restored{"160 MHz in service?"}
+    Restored -->|Yes| Remember["Record the verified primary channel"] --> Next
+    Restored -->|No| Fallback{"Expected 80 MHz fallback?"}
+    Fallback -->|No| Next
+    Fallback -->|Yes| Ready{"Cooldown elapsed, channels clear,<br/>and no radio busy?"}
+    Ready -->|Wait| Next
+    Ready -->|Ready| Recheck{"Live safety checks still pass?"}
+    Recheck -->|No| Next
+    Recheck -->|Yes| Request["Ask the driver to restore 160 MHz"]
+    Request --> Observe["Verify restoration on later polls.<br/>Apply backoff before retrying."]
+    Observe --> Next
+    Next --> Poll
+```
+
+The worker waits at least 35 minutes on fallback. It uses a valid 160 MHz
+primary from the router's automatic channel selection logs or the last
+verified primary. The driver handles the channel availability check (CAC).
+The worker confirms restoration only when the driver reports 160 MHz in
+In-Service Monitoring (ISM).
+
 ## Independent logging
 
 ```sh
